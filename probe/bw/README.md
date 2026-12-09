@@ -5,7 +5,7 @@ any Power Mac G3/G4: *is any CPU/system temperature readable from OS 9 on this
 machine?*
 
 It was written for the Power Mac G3 Blue & White (PowerMac1,1 "Yosemite"), where
-the CPU Temp Control Strip module comes up empty — but it works on any G3/G4 and
+the CPU Temp Control Strip module comes up empty, but it works on any G3/G4 and
 is handy whenever a machine shows `n/a` and you want to know *why*.
 
 ## What it does
@@ -15,10 +15,10 @@ It tries every avenue and prints a plain-language verdict at the bottom:
 - **[A]** CPU + machine identity (Gestalt, and the device-tree root's
   `compatible`, e.g. `PowerMac1,1`)
 - **[B]** `GetCoreProcessorTemperature` (the PowerMgrLib OS call)
-- **[C]** I²C controllers — lists **every** one (matched by name / compatible /
+- **[C]** I²C controllers: lists **every** one (matched by name / compatible /
   device_type), and does a read-only temperature-sensor address sweep **only** on
   Uni-N/KeyWest controllers
-- **[D]** device-tree temperature/thermal/sensor nodes — the protocol-independent,
+- **[D]** device-tree temperature/thermal/sensor nodes: the protocol-independent,
   authoritative "does this machine even *declare* a sensor?" check
 - **VERDICT**
 
@@ -38,7 +38,7 @@ them). It does **not** access any privileged CPU register.
 4. It ends with `(Press Return to quit.)`.
 
 It also writes the full report to a plain-text file, **`BWProbe Log` on the
-Desktop**, so you don't have to read anything off the screen — just open that
+Desktop**, so you don't have to read anything off the screen; just open that
 file (or send it back) and it has the whole run, `VERDICT` block included. The
 console window has no scrollback, so the log is the reliable copy; a photo of
 the lower half of the window works too if you'd rather.

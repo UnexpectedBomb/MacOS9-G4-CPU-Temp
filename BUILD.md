@@ -15,7 +15,7 @@ cmake --build build
 
 Output: `build/CPUTempCSM.bin` (MacBinary). The module is a **native PowerPC CFM code
 fragment** (a `'cfrg'` import library with the PEF in the data fork), the same form every
-stock Control Strip module uses — this is what lets the Control Strip drag a copy of it out
+stock Control Strip module uses. This is what lets the Control Strip drag a copy of it out
 of the strip. The build:
 
 1. compiles `cpu_temp_csm.c` and links it as a **shared code fragment**, exporting

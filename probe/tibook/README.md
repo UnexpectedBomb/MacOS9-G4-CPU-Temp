@@ -17,9 +17,9 @@ It tries every avenue and prints a plain-language verdict at the bottom:
 - **[A]** CPU identity (Gestalt)
 - **[B]** `GetCoreProcessorTemperature` (the PowerMgrLib OS call)
 - **[C]** I²C controllers + a read-only temperature-sensor address sweep
-  (0x2C–0x2F and 0x48–0x4F, both bus channels)
+  (0x2C-0x2F and 0x48-0x4F, both bus channels)
 - **[D]** device-tree temperature/thermal/sensor nodes
-- **VERDICT** — whether anything readable was found
+- **VERDICT**: whether anything readable was found
 
 ## Safety
 

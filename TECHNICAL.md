@@ -5,7 +5,7 @@ and why it works where the older approach doesn't.
 
 ## Why not the on-chip TAU?
 
-The PowerPC 744x/745x ("G4") has a Thermal Assist Unit — an on-die thermal sensor read through
+The PowerPC 744x/745x ("G4") has a Thermal Assist Unit, an on-die thermal sensor read through
 special-purpose registers (THRM1/2/3). It's what *Jeremy's CSM Bundle* temperature module uses.
 There are two independent reasons it is not an option here:
 
@@ -36,7 +36,7 @@ This matches Linux's `drivers/macintosh/therm_windtunnel.c`, which is gated on
 ADM1030 as the case sensor + fan controller.
 
 The addresses and the I²C controller were confirmed on the actual machine at the Open Firmware
-prompt — see [`probe/OF-RECON.md`](probe/OF-RECON.md). Note the DS1775 is strapped to `0x49`
+prompt (see [`probe/OF-RECON.md`](probe/OF-RECON.md)). Note the DS1775 is strapped to `0x49`
 (not the part's nominal `0x48`); OF reports the child nodes with 8-bit unit addresses
 (`temp-monitor@92` = `0x92` = `0x49`<<1, `fan@58` = `0x58` = `0x2c`<<1).
 
@@ -50,14 +50,14 @@ Mac OS 9 exposes the Open Firmware device tree through the **Name Registry**. Th
      `kRegIterContinue` on every call after. Passing `kRegIterDescendants` each time re-descends
      from the just-returned node and dead-ends after a few nodes. (`RegistryEntrySearch` hides
      this because it loops internally.)
-2. Reads the node's `AAPL,address` property — a pre-mapped **logical** address you can
-   dereference directly (Apple's *Designing PCI Cards and Drivers* documents this) — and
+2. Reads the node's `AAPL,address` property (a pre-mapped **logical** address you can
+   dereference directly, as Apple's *Designing PCI Cards and Drivers* documents) and
    `AAPL,address-step` (0x10 here). On this machine `AAPL,address` = `0xf8001003`.
 3. Register *n* is then a byte at `base + (n << log2(step))`. If `AAPL,address` were absent,
    the physical `reg` base + the observed +3 byte-lane offset is the fallback.
 
 Classic Mac OS has no memory protection, so a normal application (or Control Strip module) can
-read this memory-mapped I/O directly — no driver required.
+read this memory-mapped I/O directly, with no driver required.
 
 ## The KeyWest I²C register interface
 
@@ -73,7 +73,7 @@ mode(0) control(1) status(2) isr(3) ier(4) addr(5) subaddr(6) data(7)
 - **status**: `BUSY 0x01`, `LAST_AAK 0x02` (last byte was ACK'd).
 - **isr**: `DATA 0x01`, `ADDR 0x02`, `STOP 0x04`, `START 0x08`.
 
-A read is driven as a small polled state machine — no interrupt handler needed. For a register
+A read is driven as a small polled state machine, with no interrupt handler needed. For a register
 read we use **COMBINED** mode (write the sub-address/pointer, repeated-start, read the data):
 
 ```
@@ -102,12 +102,12 @@ and never reads the tach back). The Linux `adm1031` driver documents that bit as
 measurement-only.
 
 On the test machine, enabling it (a read-modify-write that set only `0x04`, preserving all
-other bits, never touching the CONF1 fan-control register) **audibly disturbed the fan** — it
-began pulsing/hunting — and still produced no valid count. Whether that's an ADM1030-specific
+other bits, never touching the CONF1 fan-control register) **audibly disturbed the fan** (it
+began pulsing/hunting) and still produced no valid count. Whether that's an ADM1030-specific
 quirk (PWM-driven fans need the drive gated to read a clean tach) or something else, the
 conclusion was the same: reading fan RPM requires writing to the controller that keeps the CPU
 alive, and it reacted badly. So fan RPM was dropped and the module is strictly read-only. The
-change is reversible (the config register is volatile — a full power-off restores firmware
+change is reversible (the config register is volatile: a full power-off restores firmware
 defaults), which is how the test machine was recovered.
 
 ## Control Strip module notes
@@ -180,7 +180,7 @@ from its datasheet and awaits testers.
 
 An earlier version had a TAU fallback. It was removed: reading the THRM SPRs needs a *privileged*
 instruction, and OS 9 runs Control-Strip code in **user mode**, so `mfspr/mtspr` on THRM1 raises a
-privilege violation (System Error type 7) that crashes the whole Control Strip — on *any* CPU, not
+privilege violation (System Error type 7) that crashes the whole Control Strip, on *any* CPU, not
 just the 745x that lack the registers. (This was mis-diagnosed at first as an illegal-instruction
 fault gated by CPU type; a Titanium PowerBook test showed it faults regardless, because the fault
 is the privilege level, not the opcode.) Reading the TAU would require a supervisor-mode driver,
@@ -189,23 +189,23 @@ exclusively.
 
 ## Why the Mac Mini G4 is out of reach from OS 9
 
-The Mini G4 (PowerMac10,1) *does* have a MAX6642 — but the device tree shows its `temp-monitor`
+The Mini G4 (PowerMac10,1) *does* have a MAX6642, but the device tree shows its `temp-monitor`
 node is a child of **`pmu-i2c`**, a bus with no `AAPL,address` (not memory-mapped). It's behind
 the **PMU**. Confirmed on hardware: the MAX6642 never ACKs on either memory-mapped KeyWest bus
 (all channels, both byte-lane bases), and `pmu-i2c`'s only readable path is via PMU commands.
 
 Reading it means i2c-over-PMU (Linux does this via `via-pmu`: `PMU_I2C_CMD` + a
-`{bus, mode, address, sub_addr, count, …}` header, send-then-poll). The protocol is known — but
+`{bus, mode, address, sub_addr, count, …}` header, send-then-poll). The protocol is known, but
 **OS 9 provides no way to send raw PMU commands** on New-World machines: `Power.h` exposes only
 the high-level Power Manager (battery/sleep/CPU-speed), and the old `PMgrOp` raw-command path was
 Old-World-PowerBook-only. And since the Mini never officially ran OS 9, there's no Apple OS 9
 thermal code to borrow. So the Mini's sensor is genuinely unreadable from OS 9 at runtime.
 
-**Open Firmware can read it, though** — OF ships its own `pmu-i2c` driver. The `temp-monitor`
+**Open Firmware can read it, though**: OF ships its own `pmu-i2c` driver. The `temp-monitor`
 node exposes `.temp` / `read-reg`, so a boot-time spot-check works (see the README). This is how
 the Mini's readings were confirmed: `.temp` → `Loc Temp 53 / Rem Temp 46` (°C), matching
 `read-reg` 1 (remote/CPU) = `0x2e` = 46 and reg 0 (local) = `0x35` = 53.
 
 \* Note the doc-supplied MAX6642 address (`0x4A`, KeyWest) did not match real hardware; on the
-Mini the device tree reports the MAX6642 on the PMU bus at a different address entirely — another
+Mini the device tree reports the MAX6642 on the PMU bus at a different address entirely. That is another
 reason to run `CPUTempProbe` on any new machine before trusting a table.
