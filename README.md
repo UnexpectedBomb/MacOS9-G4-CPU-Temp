@@ -14,15 +14,16 @@ disabled on the 7450/7455 family — so it can't read these machines at all. Thi
 the TAU and talks to the actual sensor chips Apple's own firmware uses, giving a real reading to
 **0.5 °C** where the TAU spec was only ±12 °C.
 
-Beyond the MDD it also **auto-detects other sensors** — and it has since been confirmed on a
-**PowerBook G4 Titanium**, which carries its own DS1775. See *Supported machines*.
+Beyond the MDD it also **auto-detects other sensors**. It has since been confirmed on a
+**PowerBook G4 Titanium**, which carries its own DS1775, and on an **aluminum PowerBook G4**,
+whose ADT7460 it finds through the device tree (new in 1.9). See *Supported machines*.
 
-> **Status: working, seeking testers.** Verified on a dual-1.25 GHz MDD (PowerMac3,6) and a
-> 667 MHz PowerBook G4 Titanium, both running Mac OS 9.2.2. The other sensor backends are
-> implemented from documented register maps but are **not yet hardware-verified** — testing on
-> other models is how we build confidence. The module is **strictly read-only** on all sensors
-> (see *Safety*), and if it finds no readable sensor it simply shows `n/a` — it never hangs or
-> crashes the Control Strip.
+> **Status: working, seeking testers.** Verified on a dual-1.25 GHz MDD (PowerMac3,6), a
+> 667 MHz PowerBook G4 Titanium and a 1.5 GHz aluminum PowerBook G4 (PowerBook5,4), all running
+> Mac OS 9.2.2. The MAX6642 backend is implemented from its documented register map but is
+> **not yet hardware-verified**, and testing on other models is how we build confidence. The
+> module is **strictly read-only** on all sensors (see *Safety*), and if it finds no readable
+> sensor it simply shows `n/a`. It never hangs or crashes the Control Strip.
 
 ![The CPU Temp module in the Mac OS 9 Control Strip, showing the 47°C reading and its menu — with the auto-detected "Sensor: DS1775 + ADM1030" header at the top](docs/screenshot-menu.jpg)
 
@@ -36,7 +37,8 @@ Beyond the MDD it also **auto-detects other sensors** — and it has since been 
 - **Click for a menu** — pick the reading (CPU / Case) and the units (°F / °C) as two
   independent groups; units apply to both. The menu opens on mouse-down, like other modules.
 - **Remembers your settings** — the °C/°F and CPU/Case choices persist across restarts.
-- **Turns red** near the safe limit (CPU ≥ 75 °C; the case channel has its own threshold).
+- **Turns red** near the safe limit (CPU ≥ 75 °C; the case channel has its own threshold, except
+  on an ADT746x, whose second sensor sits by the CPU and uses the CPU's).
 - **Over-temperature alert** — if the CPU exceeds the safe limit (≥ 85 °C) a Notification
   Manager alert pops up ("consider shutting down…"). It's latched (warns once per event, not in
   a loop) and keeps watching the CPU on every backend, even while you're viewing case temp.
@@ -62,6 +64,7 @@ with the result** (a run of `CPUTempProbe` / the TiBook probe is ideal) and it w
 |-------|----------|-----|--------------------|----------|
 | Power Mac G4 "Mirrored Drive Doors" / FW800 | PowerMac3,6 | 7455 | DS1775 (CPU) + ADM1030 (case), Uni-N I²C | CPU + case |
 | PowerBook G4 Titanium, 667 MHz "DVI" | PowerBook3,4 | 7455 | Two DS1775 at `0x49` (ch 0 + ch 1), Uni-N I²C; no ADM1030 | CPU + a 2nd sensor |
+| PowerBook G4 Aluminum 15-inch, 1.5 GHz | PowerBook5,4 | 7447A | ADT7460 at `0x2E` on ch 1, Uni-N I²C, found through the device tree (1.9) | CPU + a 2nd sensor |
 
 The Titanium result is notable: the Titanium PowerBooks are widely believed to expose *no*
 OS-readable temperature sensor (even Mac OS X's Temperature Monitor shows none), but the 667 DVI
@@ -72,13 +75,25 @@ the board is unconfirmed). Note this varies within the line: see the 1 GHz below
 Both MDD revisions are confirmed on hardware — the 2002 "Mirrored Drive Doors" and the 2003
 **FW800** (the FW800 verified running the community **MacOS9Lives** custom OS 9 installation).
 
+The aluminum PowerBook needed **1.9**. Its device tree names the sensor (an ADT7460, node `fan`)
+and puts it on **channel 1** of the Uni-N I²C bus, where 1.8 never looked, so 1.8 showed `n/a`
+there. 1.9 takes the sensor's controller, channel and address from the device tree, as Linux's
+`therm_adt746x` driver does, and falls back to the older fixed checks on a machine whose tree
+names no ADT7460 or ADT7467. The CPU reading is the chip's remote sensor, which the device tree
+labels *CPU/INTREPID BOTTOMSIDE*. The "Case" reading is the chip's own sensor, labeled *CPU
+BOTTOMSIDE*: it runs warm (about 53 °C at idle on the test machine), so on this chip it turns red
+at the CPU threshold, not the case one. This PowerBook never ran OS 9 officially; the test
+machine boots Mac OS 9.2.2 through a patched Mac OS ROM.
+
 ### ⏳ Implemented, seeking testers
 
 Auto-detected from documented register maps, not yet confirmed on hardware:
 
 - Any Uni-N / KeyWest G4 carrying a **DS1775 / MAX6642 / ADT746x** on a *memory-mapped* I²C bus
-  (this likely includes several other G4 desktops and the iBook G4 / aluminum PowerBook G4, if
-  their sensor is memory-mapped rather than PMU-side).
+  (this likely includes several other G4 desktops, the iBook G4 and the other aluminum PowerBook
+  G4s, if their sensor is memory-mapped rather than PMU-side). Since 1.9, an ADT7460 or ADT7467
+  that the device tree names is read wherever the tree puts it, so those machines are worth
+  trying first.
 
 ### ❌ Detected but NOT readable from OS 9
 
@@ -105,9 +120,11 @@ Auto-detected from documented register maps, not yet confirmed on hardware:
   nodes** — and its older PowerMgrLib doesn't even export `GetCoreProcessorTemperature`. It predates
   the Uni-N/KeyWest I²C entirely. The module shows `n/a`.
 
-Not sure what your machine has? Run a probe — they print the device-tree sensor nodes and I²C
-controllers and end with a verdict: [`CPUTempProbe`](probe/) (the original), the
-[TiBook probe](probe/tibook/), or the general [B&W / G3 probe](probe/bw/) (works on any G3/G4).
+Not sure what your machine has? Run one of the probes: [`CPUTempProbe`](probe/) (the original),
+the [TiBook probe](probe/tibook/), or the general [B&W / G3 probe](probe/bw/) (works on any
+G3/G4). Each prints the device-tree sensor nodes and I²C controllers and ends with a verdict. If
+it lists an `adt7460` or `adt7467` node, try the module itself as well: the probes look in fixed
+places, and the B&W / G3 probe missed the aluminum PowerBook's sensor on channel 1.
 
 ### Reading temperature on the Mac Mini G4 (and other PMU-sensor machines)
 
@@ -172,11 +189,12 @@ it can be added; for now, correctness and safety win.
 
 Short version: find the Uni-N/KeyWest I²C controller in the Name Registry, memory-map its
 registers, and bit-bang the KeyWest I²C protocol (ported from the Linux `drivers/macintosh`
-sources) to read the sensor. At load a small probe picks the backend — DS1775, MAX6642, or
-ADT746x on the I²C bus. The full story — sensor topology, the KeyWest register interface, why the
-on-chip TAU is not an option under OS 9, the Open Firmware recon, the fan-tachometer finding, and
-why the Mac Mini's PMU-side sensor is out of reach — is in
-[TECHNICAL.md](TECHNICAL.md), with the on-machine Open Firmware capture in
+sources) to read the sensor. At load it picks the backend: an ADT746x that the device tree names
+is read where the tree puts it, and otherwise a small probe looks for a DS1775, MAX6642 or
+ADT746x at fixed addresses. The full story is in [TECHNICAL.md](TECHNICAL.md): sensor topology,
+the KeyWest register interface, how 1.9 reads the device tree, why the on-chip TAU is not an
+option under OS 9, the Open Firmware recon, the fan-tachometer finding, and why the Mac Mini's
+PMU-side sensor is out of reach. The on-machine Open Firmware capture is in
 [`probe/OF-RECON.md`](probe/OF-RECON.md).
 
 The [`probe/`](probe/) directory has a standalone diagnostic application (`CPUTempProbe`) that

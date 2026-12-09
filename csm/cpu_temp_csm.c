@@ -7,6 +7,13 @@
  *   - MAX6642            (Mac Mini G4)                                      0x4A
  *   - ADT7460 / ADT7467  (iBook G4, PowerBook G4 Al)                        0x2E
  *
+ * v1.9: the ADT746x is first looked for in the DEVICE TREE, which names it on these
+ * machines (compatible "adt7460" / "adt7467") together with its controller, its
+ * KeyWest channel and its address -- the same properties Linux's therm_adt746x
+ * reads. On the 15" PowerBook G4 Al 1.5 GHz (PowerBook5,4) it is node 'fan',
+ * reg 0x15c: CHANNEL 1, address 0x2E, under uni-n's KeyWest. The blind probes
+ * below only ever looked on channel 0, so that machine showed "n/a".
+ *
  * (There is no PowerPC-TAU backend: reading the on-chip THRM SPRs needs a
  * privileged instruction, and OS 9 runs Control-Strip code in USER mode, so any
  * mtspr/mfspr to THRM faults with a privilege violation. It is unreachable from
@@ -25,10 +32,11 @@
  * which reading is on screen.
  *
  * TESTED: DS1775 backend on a dual-1.25GHz MDD (PowerMac3,6) and a 667 MHz
- * PowerBook G4 Titanium (DS1775 at 0x49, no ADM1030). The MAX6642 and ADT
- * backends are implemented from documented register maps but are NOT yet
- * hardware-verified; use CPUTempProbe / the TiBook probe to confirm on a new
- * machine.
+ * PowerBook G4 Titanium (DS1775 at 0x49, no ADM1030). ADT7460 backend on a 15-inch
+ * 1.5 GHz aluminum PowerBook G4 (PowerBook5,4), found through the device tree
+ * (uni-n KeyWest, channel 1, 0x2E, 100 kHz): 52 °C and "Sensor: ADT7460" on the
+ * first start (2026-12-08). The MAX6642 backend is implemented
+ * from its documented register map but is NOT hardware-verified.
  *
  * Entry ABI (Apple patent US6493002): pascal long main(long msg, long params,
  * Rect*, GrafPtr). All per-instance state lives in the refCon (never fragment
@@ -91,6 +99,8 @@ extern pascal unsigned long TickCount(void);
 #define KW_SUBADDR 6
 #define KW_DATA 7
 #define KW_MODE_100KHZ 0x00
+#define KW_MODE_50KHZ  0x01
+#define KW_MODE_25KHZ  0x02
 #define KW_MODE_COMBINED 0x0C
 #define KW_CTL_AAK 0x01
 #define KW_CTL_XADDR 0x02
@@ -129,6 +139,9 @@ typedef enum {
 typedef struct {
     volatile UInt8 *base;
     int    shift, chan;
+    UInt8  rate;               /* KeyWest MODE rate bits for every read; 0 = 100 kHz.   */
+                               /* Only a sensor found in the device tree changes it.   */
+    UInt8  adtAddr;            /* 7-bit address the ADT746x answered at                */
     Boolean valid;
     TempBackend backend;
     int    caseSource;         /* CaseSource: how the DS1775 backend finds a 2nd reading */
@@ -168,16 +181,20 @@ static UInt8 kw_wait_isr(volatile UInt8 *b, int s)
     return 0;
 }
 
-/* Combined-mode read of `len` bytes from register `sub` of 7-bit `addr7`.
+/* Combined-mode read of `len` bytes from register `sub` of 7-bit `addr7`, on
+ * KeyWest channel `chan`, at MODE rate bits `rate`. Every caller passes st->rate,
+ * which stays 0 (100 kHz) unless the device tree located the sensor and named
+ * another rate -- so every other backend writes the same MODE byte as before.
  * Returns 0 ok, negative on error (-2 = address NAK = device absent). */
-static int kw_read(volatile UInt8 *b, int s, UInt8 addr7, UInt8 sub, UInt8 *buf, int len, int chan)
+static int kw_read(volatile UInt8 *b, int s, UInt8 addr7, UInt8 sub, UInt8 *buf, int len, int chan,
+                   UInt8 rate)
 {
     int state = ST_ADDR, result = 0, steps = 0, g;
     UInt8 addrdir = (UInt8)((addr7 << 1) | 1);
 
     for (g = 0; g < 200000 && (kwrd(b, s, KW_STATUS) & KW_STAT_BUSY); g++) ;
     kwwr(b, s, KW_ISR, kwrd(b, s, KW_ISR));
-    kwwr(b, s, KW_MODE, (UInt8)(KW_MODE_COMBINED | KW_MODE_100KHZ | (chan << 4)));
+    kwwr(b, s, KW_MODE, (UInt8)(KW_MODE_COMBINED | (rate & 0x03) | (chan << 4)));
     kwwr(b, s, KW_STATUS, 0);
     kwwr(b, s, KW_ADDR, addrdir);
     kwwr(b, s, KW_SUBADDR, sub);
@@ -214,6 +231,15 @@ static int buf_has(const char *buf, long len, const char *needle)
     for (i = 0; i + nlen <= len; i++)
         if (memcmp(buf + i, needle, nlen) == 0) return 1;
     return 0;
+}
+
+/* AAPL,address-step -> the shift between KeyWest registers (0x10 -> 4). */
+static int step_shift(UInt32 step)
+{
+    int sh = 0;
+    if (!step) step = 0x10;
+    while (!(step & 1) && sh < 16) { step >>= 1; sh++; }
+    return sh;
 }
 
 static Boolean find_i2c(TempState *st)
@@ -257,9 +283,118 @@ static Boolean find_i2c(TempState *st)
     if (bestPri == 0) return false;
 
     st->base = (volatile UInt8 *)bestBase;
-    { int sh = 0; UInt32 s = bestStep ? bestStep : 0x10; while (!(s & 1)) { s >>= 1; sh++; } st->shift = sh; }
+    st->shift = step_shift(bestStep);
     st->chan = 0;
     return true;
+}
+
+/* ---------- the device tree's own sensor description ----------
+ * Apple's tree names the ADT746x on the PowerBook G4 Al / iBook G4: a node with
+ * compatible "adt7460" or "adt7467" whose reg is (channel << 8) | 8-bit address,
+ * hanging from a KeyWest controller either directly or through an "i2c-bus" node
+ * whose reg is the channel. Linux's therm_adt746x reads the same properties, and
+ * low_i2c.c takes the controller's base from AAPL,address, its register spacing
+ * from AAPL,address-step and its rate from AAPL,i2c-rate (100/50/25 kHz, 25 when
+ * absent). Only Name Registry reads happen here; no bus is touched. */
+
+typedef struct {
+    UInt32  base, step, rateKHz;
+    int     chan;
+    UInt8   addr7;
+    Boolean is7467;
+} TreeSensor;
+
+/* Read a property only if it fits in `cap` bytes (size first, so nothing depends
+ * on how RegistryPropertyGet treats a short buffer); the caller zeroes buf.
+ * Returns the property's size, or -1 if it is absent, unreadable or too big. */
+static long prop_get(const RegEntryID *e, const char *name, void *buf, long cap)
+{
+    RegPropertyValueSize sz = 0, got;
+    if (RegistryPropertyGetSize(e, name, &sz) != noErr || (long)sz > cap) return -1;
+    got = sz;
+    if (sz > 0 && RegistryPropertyGet(e, name, buf, &got) != noErr) return -1;
+    return (long)sz;
+}
+
+static Boolean entry_parent(const RegEntryID *e, RegEntryID *parent)
+{
+    RegEntryIter it;
+    Boolean      done = false;
+    OSStatus     err;
+    if (RegistryEntryIterateCreate(&it) != noErr) return false;
+    err = RegistryEntryIterateSet(&it, e);
+    if (err == noErr) err = RegistryEntryIterate(&it, kRegIterParents, parent, &done);
+    RegistryEntryIterateDispose(&it);
+    return (Boolean)(err == noErr && !done);
+}
+
+/* A memory-mapped KeyWest controller: compatible keywest-i2c or uni-n-i2c, and an
+ * AAPL,address. (A sensor under pmu-i2c, like the Mac mini G4's, fails here: it
+ * sits behind the PMU, where this module cannot reach.) */
+static Boolean keywest_props(const RegEntryID *e, TreeSensor *t)
+{
+    char   compat[256];
+    UInt32 aa[8], v;
+    memset(compat, 0, sizeof(compat));
+    if (prop_get(e, "compatible", compat, (long)sizeof(compat) - 1) <= 0) return false;
+    if (!buf_has(compat, (long)(sizeof(compat) - 1), "keywest-i2c")
+        && !buf_has(compat, (long)(sizeof(compat) - 1), "uni-n-i2c")) return false;
+    memset(aa, 0, sizeof(aa));
+    if (prop_get(e, "AAPL,address", aa, (long)sizeof(aa)) < 4 || aa[0] == 0) return false;
+    t->base = aa[0];
+    v = 0;
+    t->step = (prop_get(e, "AAPL,address-step", &v, 4) == 4 && v) ? v : 0x10;
+    v = 0;
+    t->rateKHz = (prop_get(e, "AAPL,i2c-rate", &v, 4) == 4) ? v : 0;
+    return true;
+}
+
+static Boolean find_tree_adt(TreeSensor *t)
+{
+    RegEntryIter it;
+    RegEntryID   node;
+    Boolean      done = false, first = true, found = false;
+
+    memset(t, 0, sizeof(*t));
+    if (RegistryEntryIterateCreate(&it) != noErr) return false;
+    for (;;) {
+        char   compat[256], name[32];
+        UInt32 reg[4];
+        RegEntryID p1, p2, ctl;
+        OSStatus err = RegistryEntryIterate(&it, first ? kRegIterDescendants : kRegIterContinue,
+                                            &node, &done);
+        first = false;
+        if (err != noErr || done) break;
+
+        memset(compat, 0, sizeof(compat));
+        if (prop_get(&node, "compatible", compat, (long)sizeof(compat) - 1) <= 0) continue;
+        if (!buf_has(compat, (long)(sizeof(compat) - 1), "adt7460")
+            && !buf_has(compat, (long)(sizeof(compat) - 1), "adt7467")) continue;
+        memset(reg, 0, sizeof(reg));
+        if (prop_get(&node, "reg", reg, (long)sizeof(reg)) < 4) continue;
+        if (!entry_parent(&node, &p1)) continue;
+
+        memset(name, 0, sizeof(name));
+        (void)prop_get(&p1, "name", name, (long)sizeof(name) - 1);  /* none: not an i2c-bus */
+        if (strcmp(name, "i2c-bus") == 0) {                  /* channel = the bus node's reg */
+            UInt32 bus[4];
+            memset(bus, 0, sizeof(bus));
+            if (prop_get(&p1, "reg", bus, (long)sizeof(bus)) < 4) continue;
+            if (!entry_parent(&p1, &p2)) continue;
+            t->chan = (int)(bus[0] & 0x0F);
+            ctl = p2;
+        } else {                                             /* channel = reg bits 8-11 */
+            t->chan = (int)((reg[0] >> 8) & 0x0F);
+            ctl = p1;
+        }
+        if (!keywest_props(&ctl, t)) continue;
+        t->addr7  = (UInt8)((reg[0] & 0xFF) >> 1);
+        t->is7467 = (Boolean)buf_has(compat, (long)(sizeof(compat) - 1), "adt7467");
+        found = true;
+        break;
+    }
+    RegistryEntryIterateDispose(&it);
+    return found;
 }
 
 /* ---------- backend detection (first match wins) ---------- */
@@ -267,13 +402,40 @@ static Boolean find_i2c(TempState *st)
 static TempBackend detect_backend(TempState *st)
 {
     UInt8 b, id;
+    TreeSensor t;
+
+    /* 1. An ADT746x the device tree names, read where the tree puts it. The first
+     *    transaction goes to a device the tree says is there, so a machine that
+     *    has one sees no NAK at all. Machines without such a node (the MDD, the
+     *    Titanium, the mini) skip straight to the blind probes, unchanged. */
+    if (find_tree_adt(&t)) {
+        volatile UInt8 *tb = (volatile UInt8 *)t.base;
+        int    ts = step_shift(t.step);
+        UInt8  tr = (t.rateKHz == 100) ? KW_MODE_100KHZ
+                  : (t.rateKHz == 50)  ? KW_MODE_50KHZ : KW_MODE_25KHZ;   /* low_i2c.c's map */
+        if (kw_read(tb, ts, t.addr7, 0x3D, &id, 1, t.chan, tr) == 0) {     /* device ID */
+            st->base    = tb;
+            st->shift   = ts;
+            st->chan    = t.chan;
+            st->rate    = tr;
+            st->adtAddr = t.addr7;
+            st->valid   = true;
+            if (id == 0x68 || id == 0x6A) return kBackendADT7467;
+            if (id == 0x27)               return kBackendADT7460;
+            return t.is7467 ? kBackendADT7467 : kBackendADT7460;          /* trust the tree */
+        }
+        /* the tree's sensor did not answer: fall back to the blind probes */
+    }
+
+    /* 2. Blind probes on the controller find_i2c chose, channel 0, 100 kHz. */
     if (st->valid) {
-        if (kw_read(st->base, st->shift, DS1775_ADDR, 0x00, &b, 1, st->chan) == 0)
+        if (kw_read(st->base, st->shift, DS1775_ADDR, 0x00, &b, 1, st->chan, st->rate) == 0)
             return kBackendDS1775;   /* haveADM is latched later, in ReadAll_MDD */
-        if (kw_read(st->base, st->shift, MAX6642_ADDR, 0x01, &b, 1, st->chan) == 0)
+        if (kw_read(st->base, st->shift, MAX6642_ADDR, 0x01, &b, 1, st->chan, st->rate) == 0)
             return kBackendMAX6642;
-        if (kw_read(st->base, st->shift, ADT746X_ADDR, 0x26, &b, 1, st->chan) == 0) {
-            if (kw_read(st->base, st->shift, ADT746X_ADDR, 0x3D, &id, 1, st->chan) == 0
+        if (kw_read(st->base, st->shift, ADT746X_ADDR, 0x26, &b, 1, st->chan, st->rate) == 0) {
+            st->adtAddr = ADT746X_ADDR;
+            if (kw_read(st->base, st->shift, ADT746X_ADDR, 0x3D, &id, 1, st->chan, st->rate) == 0
                 && (id == 0x68 || id == 0x6A))
                 return kBackendADT7467;
             return kBackendADT7460;      /* 0x27, unknown, or ID read failed */
@@ -297,7 +459,7 @@ static void ReadAll_MDD(TempState *st)
 
     /* CPU: DS1775 at 0x49, channel 0. ALWAYS first in the tick, so it is never
      * immediately preceded by a NAK'd probe (which is what wedged v1.1). */
-    if (kw_read(st->base, st->shift, DS1775_ADDR, 0x00, b, 2, st->chan) == 0) {
+    if (kw_read(st->base, st->shift, DS1775_ADDR, 0x00, b, 2, st->chan, st->rate) == 0) {
         st->cpuX10  = ds1775_x10(b);
         st->haveCpu = true;
     }
@@ -309,7 +471,7 @@ static void ReadAll_MDD(TempState *st)
      *   - PowerBook G4 Titanium: a second DS1775 at 0x49 on channel 1.        */
     switch (st->caseSource) {
         case kCaseUnknown:                       /* tick: probe ADM1030 only */
-            if (kw_read(st->base, st->shift, ADM1030_ADDR, ADM_REG_TEMP, b, 1, st->chan) == 0) {
+            if (kw_read(st->base, st->shift, ADM1030_ADDR, ADM_REG_TEMP, b, 1, st->chan, st->rate) == 0) {
                 st->caseX10 = (SInt16)((SInt16)(SInt8)b[0] * 10);
                 st->haveCase = true;
                 st->caseSource = kCaseADM;
@@ -319,7 +481,7 @@ static void ReadAll_MDD(TempState *st)
             }
             break;
         case kCaseTryCh1:                        /* a 2nd DS1775 on channel 1? */
-            if (kw_read(st->base, st->shift, DS1775_ADDR, 0x00, b, 2, 1) == 0) {
+            if (kw_read(st->base, st->shift, DS1775_ADDR, 0x00, b, 2, 1, st->rate) == 0) {
                 st->caseX10 = ds1775_x10(b);
                 st->haveCase = true;
                 st->caseSource = kCaseDS1775Ch1;
@@ -329,13 +491,13 @@ static void ReadAll_MDD(TempState *st)
             }
             break;
         case kCaseADM:
-            if (kw_read(st->base, st->shift, ADM1030_ADDR, ADM_REG_TEMP, b, 1, st->chan) == 0) {
+            if (kw_read(st->base, st->shift, ADM1030_ADDR, ADM_REG_TEMP, b, 1, st->chan, st->rate) == 0) {
                 st->caseX10 = (SInt16)((SInt16)(SInt8)b[0] * 10);
                 st->haveCase = true;
             } else st->haveCase = false;
             break;
         case kCaseDS1775Ch1:
-            if (kw_read(st->base, st->shift, DS1775_ADDR, 0x00, b, 2, 1) == 0) {
+            if (kw_read(st->base, st->shift, DS1775_ADDR, 0x00, b, 2, 1, st->rate) == 0) {
                 st->caseX10 = ds1775_x10(b);
                 st->haveCase = true;
             } else st->haveCase = false;
@@ -349,24 +511,30 @@ static void ReadAll_MDD(TempState *st)
 static void ReadAll_MAX6642(TempState *st)
 {
     UInt8 b;
-    if (kw_read(st->base, st->shift, MAX6642_ADDR, 0x01, &b, 1, st->chan) == 0) {  /* remote = CPU */
+    if (kw_read(st->base, st->shift, MAX6642_ADDR, 0x01, &b, 1, st->chan, st->rate) == 0) {  /* remote = CPU */
         st->cpuX10 = (SInt16)((SInt16)b * 10);                                     /* unsigned 1 C/LSB */
         st->haveCpu = true;
     }
-    if (kw_read(st->base, st->shift, MAX6642_ADDR, 0x00, &b, 1, st->chan) == 0) {  /* local = board */
+    if (kw_read(st->base, st->shift, MAX6642_ADDR, 0x00, &b, 1, st->chan, st->rate) == 0) {  /* local = board */
         st->caseX10 = (SInt16)((SInt16)b * 10);
         st->haveCase = true;
     } else st->haveCase = false;
 }
 
+/* Remote 1 (0x25) is the CPU reading, local (0x26) the second. On the PowerBook5,4
+ * the tree's own labels are remote 1 = "CPU/INTREPID BOTTOMSIDE" and local = "CPU
+ * BOTTOMSIDE" (remote 2, 0x27, is "PWR SUPPLY BOTTOMSIDE"). Two's complement, 1 C
+ * per LSB. 0x80 (-128 C) is no reading at all (a remote diode open or shorted). */
 static void ReadAll_ADT(TempState *st)
 {
     UInt8 b;
-    if (kw_read(st->base, st->shift, ADT746X_ADDR, 0x25, &b, 1, st->chan) == 0) {  /* remote 1 = CPU */
+    if (kw_read(st->base, st->shift, st->adtAddr, 0x25, &b, 1, st->chan, st->rate) == 0
+        && b != 0x80) {                                                            /* remote 1 = CPU */
         st->cpuX10 = (SInt16)((SInt16)(SInt8)b * 10);                              /* signed 1 C/LSB */
         st->haveCpu = true;
     }
-    if (kw_read(st->base, st->shift, ADT746X_ADDR, 0x26, &b, 1, st->chan) == 0) {  /* local = board */
+    if (kw_read(st->base, st->shift, st->adtAddr, 0x26, &b, 1, st->chan, st->rate) == 0
+        && b != 0x80) {                                                            /* local = board */
         st->caseX10 = (SInt16)((SInt16)(SInt8)b * 10);
         st->haveCase = true;
     } else st->haveCase = false;
@@ -426,7 +594,14 @@ static long DisplayValue(TempState *st)
 
 static Boolean DisplayRed(TempState *st)
 {
-    if (st->dispMode == M_CASE) return (Boolean)(st->haveCase && st->caseX10 >= CASE_WARN_C * 10);
+    if (st->dispMode == M_CASE) {
+        /* An ADT746x's second reading is a CPU-area sensor, not a case one: on the
+         * PowerBook5,4 the tree calls it "CPU BOTTOMSIDE" and it idles near 53 C, so
+         * it takes the CPU's limit rather than the 55 C meant for an MDD's case. */
+        int warn = (st->backend == kBackendADT7460 || st->backend == kBackendADT7467)
+                 ? WARN_C : CASE_WARN_C;
+        return (Boolean)(st->haveCase && st->caseX10 >= warn * 10);
+    }
     return (Boolean)(st->haveCpu && st->cpuX10 >= WARN_C * 10);
 }
 

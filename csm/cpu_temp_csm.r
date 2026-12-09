@@ -35,10 +35,10 @@ type 'vers' {
 };
 
 resource 'vers' (1) {
-    0x01, 0x80, 0x80, 0x00,
+    0x01, 0x90, 0x80, 0x00,
     0,
-    "1.8",
-    "1.8, github.com/UnexpectedBomb"
+    "1.9",
+    "1.9, github.com/UnexpectedBomb"
 };
 
 /* Finder bundle. Stock Control Strip modules all carry a BNDL/FREF (+ the
@@ -50,7 +50,7 @@ resource 'vers' (1) {
  * 'CPUt'(0) is the required signature resource (its content is just a version
  * string, like the stock modules'). */
 data 'CPUt' (0) {
-    "1.8, github.com/UnexpectedBomb"
+    "1.9, github.com/UnexpectedBomb"
 };
 
 /* FREF: file type 'sdev', local icon ID 0, empty name. */

@@ -67,8 +67,8 @@ Eight byte-wide registers, ported from Linux `arch/powerpc/platforms/powermac/lo
 mode(0) control(1) status(2) isr(3) ier(4) addr(5) subaddr(6) data(7)
 ```
 
-- **mode**: `STANDARD 0x04`, `STANDARDSUB 0x08`, `COMBINED 0x0C`; bus speed in the low bits,
-  channel in the high nibble.
+- **mode**: `STANDARD 0x04`, `STANDARDSUB 0x08`, `COMBINED 0x0C`; bus speed in the low bits
+  (`0` = 100 kHz, `1` = 50 kHz, `2` = 25 kHz), channel in the high nibble.
 - **control**: `AAK 0x01`, `XADDR 0x02` (kick off a framed transfer), `STOP 0x04`, `START 0x08`.
 - **status**: `BUSY 0x01`, `LAST_AAK 0x02` (last byte was ACK'd).
 - **isr**: `DATA 0x01`, `ADDR 0x02`, `STOP 0x04`, `START 0x08`.
@@ -121,16 +121,47 @@ defaults), which is how the test machine was recovered.
 
 ## Universal backends (auto-detection)
 
-At load, after finding a memory-mapped I²C controller, `detect_backend()` probes for a sensor,
-first match wins (a probe "succeeds" when the device ACKs; an absent device just NAKs the address
-phase, which is the normal "not fitted" result, not an error):
+At load, `detect_backend()` first looks for an ADT746x that the device tree names (next
+section). If there is none, or it does not answer, it probes the memory-mapped I²C controller it
+found for a sensor, first match wins (a probe "succeeds" when the device ACKs; an absent device
+just NAKs the address phase, which is the normal "not fitted" result, not an error):
 
 | Order | Backend | Address | Read |
 |-------|---------|---------|------|
 | 1 | DS1775 (+ ADM1030 case) | `0x49` / `0x2c` | reg 0 (2 bytes, 8.8) / reg `0x0A` (1 byte) |
 | 2 | MAX6642 | `0x4A`* | remote (CPU) reg `0x01`, local reg `0x00`, 1 °C/LSB |
-| 3 | ADT7460 / ADT7467 | `0x2E` | remote1 (CPU) `0x25`, local `0x26`; part from ID reg `0x3D` |
-| 4 | none | — | display `n/a` |
+| 3 | ADT7460 / ADT7467 | `0x2E`, channel 0 | remote1 (CPU) `0x25`, local `0x26`; part from ID reg `0x3D` |
+| 4 | none | (none) | display `n/a` |
+
+### ADT746x from the device tree (1.9)
+
+Linux's `therm_adt746x` does not search for the chip: it takes the chip's place from the device
+tree, and 1.9 does the same. The module walks the Name Registry for a node whose `compatible`
+contains `adt7460` or `adt7467` and reads its `reg`, which Apple encodes as the I²C channel in
+bits 8-11 and the 8-bit bus address below them. If the node's parent is an `i2c-bus` node, the
+channel is that parent's `reg` instead, and the controller is the node above it. The controller
+must be a memory-mapped KeyWest (`compatible` containing `keywest-i2c` or `uni-n-i2c`, with an
+`AAPL,address`), so a sensor on the PMU's I²C bus (`pmu-i2c`, as on the Mac Mini) is skipped.
+The bus speed comes from the controller's `AAPL,i2c-rate`: 100 or 50 kHz when it says so, and
+25 kHz for any other value or when the property is absent, as in Linux's `low_i2c.c`. The module
+then reads the ID register `0x3D` there, and uses that place only if the read succeeds;
+otherwise it falls back to the fixed probes above, unchanged from 1.8. When the chip does answer
+where the tree says, the module causes no NAK on that machine at all.
+
+On a 15-inch aluminum PowerBook G4 (PowerBook5,4) the node is `fan` under `uni-n`'s `i2c`, with
+`reg` `0x15c`: channel 1, 8-bit address `0x5c`, so 7-bit `0x2E`, at 100 kHz. The fixed probes
+only ever tried channel 0, which is why 1.8 showed `n/a` there. The chip's three temperature
+inputs, as the device tree labels them:
+
+| Register | Input | Device-tree label | Shown as |
+|----------|-------|-------------------|----------|
+| `0x25` | remote 1 | CPU/INTREPID BOTTOMSIDE | CPU |
+| `0x26` | local | CPU BOTTOMSIDE | Case |
+| `0x27` | remote 2 | PWR SUPPLY BOTTOMSIDE | (not shown) |
+
+Each is one signed byte, 1 °C per LSB, and `0x80` (-128 °C) is treated as no reading. The local
+sensor sits by the CPU and idles around 53 °C, so on this chip the Case reading turns red at the
+CPU threshold. As everywhere else, the module only reads the chip.
 
 The DS1775 path resolves its second ("case") reading lazily, one probe per tick, so a NAK is never
 immediately followed by another i2c transaction (that back-to-back pattern wedged an early build
@@ -140,10 +171,10 @@ there, reading ~41 °C, surfaced as the Case reading); if neither is present the
 *Sensor: DS1775* and the Case item is disabled. Once resolved, steady state issues no NAKs at all.
 All backends are **read-only**; the alert + peak tracking run in the shared read path so they work
 regardless of backend. The DS1775 path is hardware-verified (MDD, and both the case-via-ADM1030 and
-case-via-channel-1-DS1775 variants on a 667 DVI Titanium); the MAX6642 and ADT paths are ported
-from documented register maps (Linux `drivers/hwmon/adm1031.c`,
-`drivers/macintosh/therm_adt746x.c`, the MAX6642 datasheet) and await
-testers.
+case-via-channel-1-DS1775 variants on a 667 DVI Titanium), and since 1.9 so is the ADT path,
+found through the device tree on a 15-inch aluminum PowerBook G4. The register maps follow Linux
+(`drivers/hwmon/adm1031.c`, `drivers/macintosh/therm_adt746x.c`); the MAX6642 path is ported
+from its datasheet and awaits testers.
 
 ### There is no on-chip TAU backend
 
