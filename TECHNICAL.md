@@ -119,6 +119,20 @@ defaults), which is how the test machine was recovered.
   heap block returned from `sdevInitModule` as the refCon and handed back as `params`.
 - The sensor read runs on the periodic tickle, throttled to ~2 s via `TickCount`.
 
+### Sharing the controller (test build 1.9t1)
+
+On the 15-inch aluminum PowerBook G4, other OS 9 software uses the same KeyWest controller as
+the ADT7460: a keyboard-backlight extension (the light sensor, channel 0) and a CPU-speed
+control panel whose heat brake reads the ADT7460 during games. The register interface above
+has one set of registers for the whole controller, so two programs whose transfers interleave
+corrupt each other's. In 1.9t1 each ADT746x read runs inside a secondary interrupt handler,
+called with `CallSecondaryInterruptHandler2` from the Control Strip's periodic call. OS 9 runs
+one secondary interrupt handler at a time, and the other two programs make their transfers the
+same way, so no transfer can start while another is in progress. This holds only with virtual
+memory off: with it on, the module's code and the caller's stack could be paged out, so the
+reads stay at task level as in 1.9. If the call is refused, that one read is made at task
+level too. The DS1775 and MAX6642 paths are unchanged.
+
 ## Universal backends (auto-detection)
 
 At load, `detect_backend()` first looks for an ADT746x that the device tree names (next

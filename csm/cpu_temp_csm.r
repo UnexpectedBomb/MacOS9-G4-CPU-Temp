@@ -34,11 +34,14 @@ type 'vers' {
     pstring;                         /* long (Get Info) string */
 };
 
+/* 1.9t1 is a test build: the strings say so (Get Info shows the long one); the
+ * numeric BCD stays 1.9 (Apple System Profiler does not list strip modules), and the
+ * next public version is chosen at release. */
 resource 'vers' (1) {
     0x01, 0x90, 0x80, 0x00,
     0,
-    "1.9",
-    "1.9, github.com/UnexpectedBomb"
+    "1.9t1",
+    "1.9t1 test build: ADT7460 reads take turns, github.com/UnexpectedBomb"
 };
 
 /* Finder bundle. Stock Control Strip modules all carry a BNDL/FREF (+ the
@@ -50,7 +53,7 @@ resource 'vers' (1) {
  * 'CPUt'(0) is the required signature resource (its content is just a version
  * string, like the stock modules'). */
 data 'CPUt' (0) {
-    "1.9, github.com/UnexpectedBomb"
+    "1.9t1, github.com/UnexpectedBomb"
 };
 
 /* FREF: file type 'sdev', local icon ID 0, empty name. */

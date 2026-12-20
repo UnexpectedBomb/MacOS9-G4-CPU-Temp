@@ -14,6 +14,19 @@
  * reg 0x15c: CHANNEL 1, address 0x2E, under uni-n's KeyWest. The blind probes
  * below only ever looked on channel 0, so that machine showed "n/a".
  *
+ * 1.9t1 (a test build): the ADT746x's reads take turns with other programs'
+ * transfers on the same I2C controller. Each one runs inside a secondary interrupt
+ * handler (CallSecondaryInterruptHandler2 from the Control Strip's call). OS 9 runs
+ * one such handler at a time, and the AlBook's CPU Speed control panel (0.1d4) and
+ * Keyboard Light extension (0.2d2) make their transfers on this controller the
+ * same way, so no two can interleave. A read waits for the controller's BUSY bit
+ * and its interrupt flags with bounded loops, as in 1.9: about half a millisecond
+ * for a normal one-byte read, a few hundred milliseconds at worst if the
+ * controller never answers. Only with virtual memory OFF: with VM on,
+ * this code and the caller's stack can be paged out, and a page fault inside such a
+ * handler is not a risk an 'sdev' should take, so the reads stay as in 1.9. The
+ * other backends' reads are unchanged.
+ *
  * (There is no PowerPC-TAU backend: reading the on-chip THRM SPRs needs a
  * privileged instruction, and OS 9 runs Control-Strip code in USER mode, so any
  * mtspr/mfspr to THRM faults with a privilege violation. It is unreachable from
@@ -52,6 +65,7 @@
 #include <Gestalt.h>
 #include <MacMemory.h>
 #include <MacTypes.h>
+#include <DriverServices.h>
 #include <string.h>
 
 extern pascal Ptr NewPtrSys(long byteCount);
@@ -142,6 +156,7 @@ typedef struct {
     UInt8  rate;               /* KeyWest MODE rate bits for every read; 0 = 100 kHz.   */
                                /* Only a sensor found in the device tree changes it.   */
     UInt8  adtAddr;            /* 7-bit address the ADT746x answered at                */
+    Boolean turns;             /* 1.9t1: the ADT746x's reads take turns (VM off)       */
     Boolean valid;
     TempBackend backend;
     int    caseSource;         /* CaseSource: how the DS1775 backend finds a 2nd reading */
@@ -221,6 +236,49 @@ static int kw_read(volatile UInt8 *b, int s, UInt8 addr7, UInt8 sub, UInt8 *buf,
     }
     if (result == 0 && len != 0) result = -5;
     return result;
+}
+
+/* ---------- 1.9t1: the ADT746x's reads, in turns ---------- */
+
+/* True if virtual memory is off: only then do the reads below run in a secondary
+ * interrupt handler (see the top of this file). An unknown answer counts as on. */
+static Boolean vm_off(void)
+{
+    long r = 0;
+    if (Gestalt(gestaltVMAttr, &r) != noErr) return false;
+    return (r & (1L << gestaltVMPresent)) == 0;
+}
+
+/* One kw_read's arguments and result, on the caller's stack: the handler runs and
+ * returns inside CallSecondaryInterruptHandler2, before the caller's frame is gone. */
+typedef struct {
+    volatile UInt8 *b;
+    int    s, len, chan, result;
+    UInt8  addr7, sub, rate;
+    UInt8 *buf;
+} KwTurn;
+
+static OSStatus kw_turn_sih(void *p1, void *p2)        /* secondary interrupt level */
+{
+    KwTurn *t = (KwTurn *)p1;
+    (void)p2;
+    t->result = kw_read(t->b, t->s, t->addr7, t->sub, t->buf, t->len, t->chan, t->rate);
+    return noErr;
+}
+
+/* kw_read for the ADT746x: in a secondary interrupt handler when st->turns, so it
+ * takes turns with the other programs on this controller. If the call is refused,
+ * the read is made as in 1.9 (this time only: the next read tries again). */
+static int kw_read_adt(TempState *st, volatile UInt8 *b, int s, UInt8 addr7, UInt8 sub, UInt8 *buf,
+                       int len, int chan, UInt8 rate)
+{
+    KwTurn t;
+    if (st->turns) {
+        t.b = b; t.s = s; t.addr7 = addr7; t.sub = sub; t.buf = buf; t.len = len;
+        t.chan = chan; t.rate = rate; t.result = -6;
+        if (CallSecondaryInterruptHandler2(kw_turn_sih, NULL, &t, NULL) == noErr) return t.result;
+    }
+    return kw_read(b, s, addr7, sub, buf, len, chan, rate);
 }
 
 /* ---------- I2C controller discovery ---------- */
@@ -413,7 +471,7 @@ static TempBackend detect_backend(TempState *st)
         int    ts = step_shift(t.step);
         UInt8  tr = (t.rateKHz == 100) ? KW_MODE_100KHZ
                   : (t.rateKHz == 50)  ? KW_MODE_50KHZ : KW_MODE_25KHZ;   /* low_i2c.c's map */
-        if (kw_read(tb, ts, t.addr7, 0x3D, &id, 1, t.chan, tr) == 0) {     /* device ID */
+        if (kw_read_adt(st, tb, ts, t.addr7, 0x3D, &id, 1, t.chan, tr) == 0) {   /* device ID */
             st->base    = tb;
             st->shift   = ts;
             st->chan    = t.chan;
@@ -528,12 +586,12 @@ static void ReadAll_MAX6642(TempState *st)
 static void ReadAll_ADT(TempState *st)
 {
     UInt8 b;
-    if (kw_read(st->base, st->shift, st->adtAddr, 0x25, &b, 1, st->chan, st->rate) == 0
+    if (kw_read_adt(st, st->base, st->shift, st->adtAddr, 0x25, &b, 1, st->chan, st->rate) == 0
         && b != 0x80) {                                                            /* remote 1 = CPU */
         st->cpuX10 = (SInt16)((SInt16)(SInt8)b * 10);                              /* signed 1 C/LSB */
         st->haveCpu = true;
     }
-    if (kw_read(st->base, st->shift, st->adtAddr, 0x26, &b, 1, st->chan, st->rate) == 0
+    if (kw_read_adt(st, st->base, st->shift, st->adtAddr, 0x26, &b, 1, st->chan, st->rate) == 0
         && b != 0x80) {                                                            /* local = board */
         st->caseX10 = (SInt16)((SInt16)(SInt8)b * 10);
         st->haveCase = true;
@@ -831,6 +889,7 @@ pascal long ControlStripModule(long message, long params,
                     if (ns->dispMode > M_MAX) ns->dispMode = M_CPU;
                 }
                 LoadPrefs(ns);   /* persistent prefs win over the in-session value */
+                ns->turns   = vm_off();   /* 1.9t1: the ADT746x's reads take turns */
                 ns->valid   = find_i2c(ns);
                 ns->backend = detect_backend(ns);
                 if (ns->backend == kBackendNone) ns->valid = false;  /* nothing to read  */

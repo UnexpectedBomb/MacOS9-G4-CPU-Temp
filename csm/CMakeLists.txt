@@ -28,8 +28,9 @@ set_target_properties(CPUTempCSM PROPERTIES
     LINK_FLAGS "-Wl,-bE:${CMAKE_CURRENT_SOURCE_DIR}/cpu_temp_csm.exp")
 
 # ControlStripLib: SB* helpers.  NameRegistryLib: Registry* (i2c discovery).
+# DriverServicesLib (1.9t1): CallSecondaryInterruptHandler2, for the ADT746x's reads.
 # QuickDraw / Menus / Notification / Memory / Gestalt resolve from InterfaceLib.
-target_link_libraries(CPUTempCSM ControlStripLib NameRegistryLib)
+target_link_libraries(CPUTempCSM ControlStripLib NameRegistryLib DriverServicesLib)
 
 # XCOFF shared lib -> PEF, then point the fragment `main` at ControlStripModule.
 add_custom_command(OUTPUT CPUTempCSM.pef
