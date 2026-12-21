@@ -85,6 +85,13 @@ BOTTOMSIDE*: it runs warm (about 53 °C at idle on the test machine), so on this
 at the CPU threshold, not the case one. This PowerBook never ran OS 9 officially; the test
 machine boots Mac OS 9.2.2 through a patched Mac OS ROM.
 
+**2.0** lets the module share that I²C controller. Other OS 9 software for this PowerBook uses
+it too (a keyboard-backlight extension, and a CPU-speed control panel whose heat brake reads the
+ADT7460), and two programs whose transfers overlap corrupt each other's. From 2.0, each ADT7460
+or ADT7467 read takes its turn with theirs, as long as virtual memory is off (see
+[TECHNICAL.md](TECHNICAL.md#sharing-the-controller-20)). The DS1775 and MAX6642 reads are the
+same as in 1.9.
+
 ### ⏳ Implemented, seeking testers
 
 Auto-detected from documented register maps, not yet confirmed on hardware:

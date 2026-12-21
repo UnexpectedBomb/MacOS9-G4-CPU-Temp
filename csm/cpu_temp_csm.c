@@ -14,15 +14,15 @@
  * reg 0x15c: CHANNEL 1, address 0x2E, under uni-n's KeyWest. The blind probes
  * below only ever looked on channel 0, so that machine showed "n/a".
  *
- * 1.9t1 (a test build): the ADT746x's reads take turns with other programs'
- * transfers on the same I2C controller. Each one runs inside a secondary interrupt
- * handler (CallSecondaryInterruptHandler2 from the Control Strip's call). OS 9 runs
- * one such handler at a time, and the AlBook's CPU Speed control panel (0.1d4) and
- * Keyboard Light extension (0.2d2) make their transfers on this controller the
- * same way, so no two can interleave. A read waits for the controller's BUSY bit
- * and its interrupt flags with bounded loops, as in 1.9: about half a millisecond
- * for a normal one-byte read, a few hundred milliseconds at worst if the
- * controller never answers. Only with virtual memory OFF: with VM on,
+ * 2.0 (tested on the aluminum PowerBook as 1.9t1): the ADT746x's reads take turns
+ * with other programs' transfers on the same I2C controller. Each one runs inside a
+ * secondary interrupt handler (CallSecondaryInterruptHandler2 from the Control
+ * Strip's call). OS 9 runs one such handler at a time, and the AlBook's CPU Speed
+ * control panel and Keyboard Backlight extension (1.0 each) make their transfers on
+ * this controller the same way, so no two can interleave. A read waits for the
+ * controller's BUSY bit and its interrupt flags with bounded loops, as in 1.9:
+ * about half a millisecond for a normal one-byte read, a few hundred milliseconds
+ * at worst if the controller never answers. Only with virtual memory OFF: with VM on,
  * this code and the caller's stack can be paged out, and a page fault inside such a
  * handler is not a risk an 'sdev' should take, so the reads stay as in 1.9. The
  * other backends' reads are unchanged.
@@ -156,7 +156,7 @@ typedef struct {
     UInt8  rate;               /* KeyWest MODE rate bits for every read; 0 = 100 kHz.   */
                                /* Only a sensor found in the device tree changes it.   */
     UInt8  adtAddr;            /* 7-bit address the ADT746x answered at                */
-    Boolean turns;             /* 1.9t1: the ADT746x's reads take turns (VM off)       */
+    Boolean turns;             /* 2.0: the ADT746x's reads take turns (VM off)         */
     Boolean valid;
     TempBackend backend;
     int    caseSource;         /* CaseSource: how the DS1775 backend finds a 2nd reading */
@@ -238,7 +238,7 @@ static int kw_read(volatile UInt8 *b, int s, UInt8 addr7, UInt8 sub, UInt8 *buf,
     return result;
 }
 
-/* ---------- 1.9t1: the ADT746x's reads, in turns ---------- */
+/* ---------- 2.0: the ADT746x's reads, in turns ---------- */
 
 /* True if virtual memory is off: only then do the reads below run in a secondary
  * interrupt handler (see the top of this file). An unknown answer counts as on. */
@@ -889,7 +889,7 @@ pascal long ControlStripModule(long message, long params,
                     if (ns->dispMode > M_MAX) ns->dispMode = M_CPU;
                 }
                 LoadPrefs(ns);   /* persistent prefs win over the in-session value */
-                ns->turns   = vm_off();   /* 1.9t1: the ADT746x's reads take turns */
+                ns->turns   = vm_off();   /* 2.0: the ADT746x's reads take turns */
                 ns->valid   = find_i2c(ns);
                 ns->backend = detect_backend(ns);
                 if (ns->backend == kBackendNone) ns->valid = false;  /* nothing to read  */

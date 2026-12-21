@@ -119,13 +119,13 @@ defaults), which is how the test machine was recovered.
   heap block returned from `sdevInitModule` as the refCon and handed back as `params`.
 - The sensor read runs on the periodic tickle, throttled to ~2 s via `TickCount`.
 
-### Sharing the controller (test build 1.9t1)
+### Sharing the controller (2.0)
 
 On the 15-inch aluminum PowerBook G4, other OS 9 software uses the same KeyWest controller as
 the ADT7460: a keyboard-backlight extension (the light sensor, channel 0) and a CPU-speed
 control panel whose heat brake reads the ADT7460 during games. The register interface above
 has one set of registers for the whole controller, so two programs whose transfers interleave
-corrupt each other's. In 1.9t1 each ADT746x read runs inside a secondary interrupt handler,
+corrupt each other's. Since 2.0 each ADT746x read runs inside a secondary interrupt handler,
 called with `CallSecondaryInterruptHandler2` from the Control Strip's periodic call. OS 9 runs
 one secondary interrupt handler at a time, and the other two programs make their transfers the
 same way, so no transfer can start while another is in progress. This holds only with virtual
